@@ -1,7 +1,7 @@
 'use strict';
 /* 竣工驗收記錄 — offline iPad PWA
    Bundled GBP plans (vector PDF) + location mapping; items (pin + photos + text) live in IndexedDB on the device. */
-const VERSION = '0.10.45';
+const VERSION = '0.10.46';
 const $ = s => document.querySelector(s);
 // an update can arrive as new app.js under a stale cached index.html: reload the page once, bypassing caches
 (() => {
@@ -232,9 +232,21 @@ async function ensureBase(d, quiet, force) {
 }
 
 /* ---------------- reissued sheets ---------------- */
-// a sheet replaced by another issue keeps its id; its xf maps points placed on the previous issue (pf = from) onto this one (pf = to);
-// unset names the issue of points that carry no pf (records made before pf existed, or on a sheet that had no xf)
-function framePt(d, x, y, pf) { const f = d && d.xf; if (!f || (pf || f.unset || f.from) !== f.from) return { x, y, pf }; return { x: Math.round(f.k * x + f.tx), y: Math.round(f.k * y + f.ty), pf: f.to }; }
+// A reissued sheet keeps its ID. Each transform moves records from an older drawing frame to a newer one.
+// unset is the frame of records made before the sheet stored a frame ID.
+function framePt(d, x, y, pf) {
+  const f = d && d.xf;
+  if (!f) return { x, y, pf };
+  const source = pf || f.unset || f.from;
+  let frame = source;
+  for (const step of [...(f.previous || []), f]) {
+    if (step.from !== frame) continue;
+    const r = step.r || 0;
+    [x, y] = [step.k * x - r * y + step.tx, r * x + step.k * y + step.ty];
+    frame = step.to;
+  }
+  return frame === source ? { x, y, pf } : { x: Math.round(x), y: Math.round(y), pf: frame };
+}
 function toFrame(it) { const d = S.drawings.find(x => x.id === it.drawingId); if (!d || !d.xf) return false; const p = framePt(d, it.x, it.y, it.pf); if (p.pf === it.pf) return false; Object.assign(it, p); return true; }
 const curFrame = d => d && d.xf ? d.xf.to : undefined;
 
@@ -263,6 +275,7 @@ function resolveLoc(d, x, y) {
   const v = viewAt(d, x, y);
   const L = { viewId: v ? v.id : '', tower: v ? v.tower || '' : '', floor: floorFor(v), flat: '', room: '', area: '', grid: '', zoneIds: [] };
   if (!v) return L;
+  if (v.location) { L.area = v.location; L.useAreaAsLocation = true; }
   if (v.lv) { L.floor = levelAt(v, y); L.area = v.title; }
   const all = (v.zones || []).filter(z => inPoly(x, y, z.pts));
   const tz = all.find(z => z.kind === 'tower'); if (tz) L.tower = tz.name;
@@ -280,7 +293,7 @@ function resolveLoc(d, x, y) {
   return L;
 }
 function indexText(L) { return [L.tower, L.floor, L.flat ? 'FLAT ' + L.flat : '', L.room || L.area].filter(Boolean).join('-'); }
-function fmtLoc(L) { const i = indexText(L); return [i, L.grid ? 'Grid ' + L.grid : ''].filter(Boolean).join('　'); }
+function fmtLoc(L) { if (L.useAreaAsLocation && L.area) return L.area; const i = indexText(L); return [i, L.grid ? 'Grid ' + L.grid : ''].filter(Boolean).join('　'); }
 function nextNo() { const d = S.settings.dev || 'A'; return S.items.filter(i => devOf(i) === d && inRound(i)).reduce((m, i) => Math.max(m, i.no || 0), 0) + 1; }
 function nextLabel(lines, axis) {
   if (!lines.length) return axis === 'gx' ? '1' : 'A';
@@ -390,7 +403,7 @@ function renderOverlay() {
   const edZ = new Set(S.editing && S.editing.loc ? S.editing.loc.zoneIds || [] : []);
   for (const v of d.views || []) {
     const [bx0, by0, bx1, by1] = v.bbox;
-    if (map && d.views.length > 1) h += `<rect x="${bx0}" y="${by0}" width="${bx1 - bx0}" height="${by1 - by0}" fill="none" stroke="#2f7d4f" stroke-width="1.5" stroke-dasharray="8 6" vector-effect="non-scaling-stroke"/><text x="${bx0 + 6 * u}" y="${by0 + 16 * u}" font-size="${13 * u}" fill="#2f7d4f" font-weight="700" font-family="${font}">${esc(v.title)}</text>`;
+    if ((map && d.views.length > 1) || (v.location && S.settings.showZones)) h += `<rect x="${bx0}" y="${by0}" width="${bx1 - bx0}" height="${by1 - by0}" fill="none" stroke="#2f7d4f" stroke-width="1.5" stroke-dasharray="8 6" vector-effect="non-scaling-stroke"/><text x="${bx0 + 6 * u}" y="${by0 + 16 * u}" font-size="${13 * u}" fill="#2f7d4f" font-weight="700" font-family="${font}">${esc(v.title)}</text>`;
     if (map || S.settings.showZones) for (const z of v.zones || []) {
       const sel = S.sel && S.sel.type === 'zone' && S.sel.id === z.id, ed = edZ.has(z.id);
       const col = z.kind === 'flat' ? '31,111,156' : z.kind === 'area' ? '47,125,79' : z.kind === 'tower' ? '214,120,0' : '212,42,30';
